@@ -155,6 +155,56 @@ test("keeps the buffer modified and the file intact when encryption fails", func
   eq(before, get(path))
 end)
 
+test("never writes part of a buffer to an #enc file", function()
+  local path = src_dir .. "/j.conf#enc"
+  local before = sh({ "sh", "-c", 'echo secret | age -a -r "$1"', "sh", keys[1] })
+  put(path, before)
+  local function refused(from)
+    edit(from)
+    for _, cmd in ipairs({ "2,3write! %s", "write >> %s", "2,3write >> %s" }) do
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, { "one", "two", "three" })
+      messages = {}
+      vim.cmd(cmd:format(vim.fn.fnameescape(path)))
+      said("only a whole buffer")
+      eq(before, get(path))
+      eq(true, vim.bo.modified)
+    end
+  end
+  refused(src_dir .. "/part.conf")
+  vim.cmd("2,3write " .. vim.fn.fnameescape(src_dir .. "/new.conf#enc"))
+  eq(nil, get(src_dir .. "/new.conf#enc"))
+  vim.cmd("bwipeout!")
+  refused(path)
+  vim.cmd("bwipeout!")
+end)
+
+test("refuses to overwrite an #enc file that changed on disk", function()
+  local path = src_dir .. "/h.conf#enc"
+  edit(path)
+  for _, text in ipairs({ "one", "two" }) do
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { text })
+    vim.cmd("write")
+    eq(false, vim.bo.modified)
+  end
+  local other = sh({ "sh", "-c", 'echo other | age -a -r "$1"', "sh", keys[1] }) .. "\n"
+  put(path, other)
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "three" })
+  vim.cmd("write")
+  said("changed on disk")
+  eq(true, vim.bo.modified)
+  eq(other, get(path))
+
+  vim.cmd("edit!")
+  eq({ "other" }, lines())
+  put(path, other .. "\n")
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "three" })
+  vim.cmd("write!")
+  eq(false, vim.bo.modified)
+  eq("three", sh({ "mate", "cat", path }))
+  vim.cmd("saveas " .. vim.fn.fnameescape(src_dir .. "/i.conf#enc"))
+  eq("three", sh({ "mate", "cat", src_dir .. "/i.conf#enc" }))
+end)
+
 test("encrypts and decrypts from the source, and the buffer follows", function()
   local path = src_dir .. "/e.conf#tmpl"
   put(path, "one\n")

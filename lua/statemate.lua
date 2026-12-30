@@ -35,6 +35,17 @@ local function run(cmd, stdin)
   return res.stdout
 end
 
+---@param path string
+---@return string? content nil when the file cannot be read
+local function read_file(path)
+  local f = io.open(path, "rb")
+  local content = f and f:read("*a")
+  if f then
+    f:close()
+  end
+  return content
+end
+
 ---The entries mate manages for a source or target path.
 ---@param path string
 ---@return table[]? entries nil when mate failed
@@ -107,13 +118,17 @@ function M.detect_filetype(buf)
   end
 end
 
+---What was on disk when an #enc buffer was last read or written. Neovim does not track that for BufReadCmd.
+---@type table<integer, { path: string, content: string? }>
+local seen = {}
+
 ---@param buf integer
 ---@param file string
 function M.read_encrypted(buf, file)
   local path = vim.fn.fnamemodify(file, ":p")
   local bo = vim.bo[buf]
 
-  -- Keep the plaintext off the disk.
+  -- Neither may hold the plaintext.
   bo.swapfile = false
   bo.undofile = false
 
@@ -122,6 +137,10 @@ function M.read_encrypted(buf, file)
     bo.modifiable = true
     bo.readonly = false
   end
+
+  -- Read before mate does, so that a change in between is noticed on write.
+  local on_disk = read_file(path)
+  seen[buf] = { path = path, content = on_disk }
 
   -- A new file starts empty, and is encrypted when it is written.
   if vim.fn.filereadable(path) == 0 then
@@ -151,11 +170,6 @@ function M.read_encrypted(buf, file)
   M.detect_filetype(buf)
 
   -- `mate cat` prints a file that is not encrypted as it is.
-  local f = io.open(path, "rb")
-  local on_disk = f and f:read("*a")
-  if f then
-    f:close()
-  end
   if on_disk == out then
     notify(tail(path) .. " is NOT encrypted on disk; saving it encrypts it", vim.log.levels.WARN)
   else
@@ -168,7 +182,7 @@ end
 ---@return string? ciphertext
 ---@return string? err
 local function encrypt(plaintext)
-  -- mate only encrypts files, so give it a link to stdin: the plaintext never reaches the disk.
+  -- mate only encrypts files, so give it a link to stdin: no temporary file holds the plaintext.
   local link = vim.fn.tempname()
   local ok, err = vim.uv.fs_symlink("/dev/stdin", link)
   if not ok then
@@ -177,11 +191,7 @@ local function encrypt(plaintext)
   -- `cat |` because Neovim's stdin is a socket, which Linux cannot open through /dev/stdin.
   local out
   out, err = run({ "sh", "-c", 'cat | mate encrypt "$1"', "sh", link }, plaintext)
-  local f = out and io.open(link .. "#enc", "rb")
-  local ciphertext = f and f:read("*a")
-  if f then
-    f:close()
-  end
+  local ciphertext = out and read_file(link .. "#enc")
   vim.fn.delete(link)
   vim.fn.delete(link .. "#enc")
   if not ciphertext or ciphertext == "" then
@@ -198,6 +208,14 @@ function M.write_encrypted(buf, file)
   if not vim.bo[buf].modifiable then
     fail(tail(path) .. " was not decrypted; not written")
     return
+  end
+  local last = seen[buf]
+  if last and last.path == path and vim.v.cmdbang == 0 then
+    local on_disk = read_file(path)
+    if on_disk and on_disk ~= last.content then
+      fail(tail(path) .. " changed on disk since it was read; not written (:e! reloads it, :w! overwrites it)")
+      return
+    end
   end
 
   local ciphertext, err = encrypt(table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n") .. "\n")
@@ -220,8 +238,15 @@ function M.write_encrypted(buf, file)
 
   if path == vim.api.nvim_buf_get_name(buf) then
     vim.bo[buf].modified = false
+    seen[buf] = { path = path, content = ciphertext }
   end
   notify("encrypted " .. tail(path))
+end
+
+---Refuse `:'<,'>w` and `:w >>`: Neovim itself would write them, as plaintext.
+---@param file string
+function M.refuse_partial(file)
+  fail(tail(file) .. " is encrypted, so only a whole buffer can be written to it; not written")
 end
 
 ---@param path string

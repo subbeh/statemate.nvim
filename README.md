@@ -6,7 +6,9 @@ Edit and manage [statemate](https://github.com/subbeh/statemate) source files fr
   `mate apply` overwrites the deployed one.
 - **Detects the filetype.** `settings.json#profile:work` gets the highlighting and LSP of `settings.json`.
 - **Edits `#enc` files in place.** They are decrypted when opened and encrypted when saved, with the keys mate is
-  configured with. The plaintext is never written to disk: these buffers have no swap or undo file.
+  configured with. The plugin leaves no swap, undo or temporary file with the plaintext. Text you yank or delete can still
+  be saved in Neovim's [shada](https://neovim.io/doc/user/starting.html#shada) file, as from any buffer. Saving stops when
+  the file changed on disk in the meantime; `:w!` overwrites it.
 - **Runs mate on the current file**, with the `:Mate` command below.
 
 ## Install

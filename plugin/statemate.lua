@@ -43,6 +43,15 @@ vim.api.nvim_create_autocmd("BufWriteCmd", {
   desc = "statemate: encrypt an #enc file on write",
 })
 
+vim.api.nvim_create_autocmd({ "FileWriteCmd", "FileAppendCmd" }, {
+  group = group,
+  pattern = ENC,
+  callback = function(args)
+    require("statemate").refuse_partial(args.file)
+  end,
+  desc = "statemate: refuse to write part of a buffer to an #enc file",
+})
+
 vim.api.nvim_create_user_command("Mate", function(cmd)
   require("statemate").command(cmd.fargs)
 end, {
